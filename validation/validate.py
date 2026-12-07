@@ -146,6 +146,16 @@ if _LOADER_PATH.is_file():
 else:
     from ossie._loading import UniqueKeyLoader
 
+_DAG_PATH = Path(__file__).resolve().parent / "metric_dag.py"
+if _DAG_PATH.is_file():
+    _dag_spec = importlib.util.spec_from_file_location("ossie_metric_dag", _DAG_PATH)
+    _dag_module = importlib.util.module_from_spec(_dag_spec)
+    sys.modules[_dag_spec.name] = _dag_module
+    _dag_spec.loader.exec_module(_dag_module)
+    validate_metric_dag = _dag_module.validate_metric_dag
+else:
+    from metric_dag import validate_metric_dag
+
 try:
     import sqlglot
     from sqlglot import exp
@@ -3016,6 +3026,7 @@ def validate_semantic_model(data: dict) -> list[str]:
     errors.extend(validate_field_aggregates(data))
     errors.extend(validate_sql(data))
     errors.extend(validate_metric_agreement(data))
+    errors.extend(validate_metric_dag(data).errors)
     return errors
 
 
@@ -4212,6 +4223,7 @@ def validate_file(
     schema: dict,
     vendors: Mapping[str, VendorValidator] | None = None,
     report: bool = False,
+    dependency_tree: bool = False,  # <-- ADD
 ) -> bool:
     """Validate one document, print its report and return True if it passed.
 
@@ -4275,6 +4287,16 @@ def validate_file(
         else:
             for line in lines:
                 print(line)
+
+    # <-- ADD BLOCK START
+    if dependency_tree and not actual_errors and isinstance(data, dict) and "datasets" in data:
+        dag_result = validate_metric_dag(data)
+        print("Metric evaluation order:")
+        print("  " + (" -> ".join(dag_result.evaluation_order) if dag_result.evaluation_order else "(none)"))
+        print("Metric dependency tree:")
+        print(json.dumps(dag_result.dependency_tree, indent=2))
+    # <-- ADD BLOCK END
+
     return not actual_errors
 
 
@@ -4294,6 +4316,7 @@ def main():
     schema_arg: str | None = None
     vendor_names: list[str] = []
     report = False
+    dependency_tree = False  # <-- ADD
     args = sys.argv[1:]
     while args:
         arg = args.pop(0)
@@ -4315,6 +4338,8 @@ def main():
             vendor_names.append(args.pop(0))
         elif arg == "--report":
             report = True
+        elif arg == "--dependency-tree":  # <-- ADD
+            dependency_tree = True  # <-- ADD
         elif arg == "--":
             paths.extend(Path(rest) for rest in args)
             break
@@ -4345,7 +4370,7 @@ def main():
     for yaml_path in paths:
         if len(paths) > 1:
             print(f"== {yaml_path}")
-        if not validate_file(yaml_path, schema, vendors, report):
+        if not validate_file(yaml_path, schema, vendors, report, dependency_tree):  # <-- UPDATE
             failed += 1
 
     if len(paths) > 1:
